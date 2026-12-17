@@ -1,0 +1,54 @@
+package com.devflow.environments;
+
+import com.devflow.common.ApiException;
+import com.devflow.identity.CurrentUser;
+import com.devflow.projects.ProjectService;
+import com.devflow.teams.TeamRole;
+import java.time.OffsetDateTime;
+import java.util.UUID;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+
+@Service
+public class EnvironmentService {
+
+    public record Workspace(String name, String stateBackend, String stateKey, boolean locked) {
+    }
+
+    public record Environment(UUID id, UUID projectId, String name, String status, String cloud, String region,
+                              int cpuMillicores, int memoryMib, Workspace workspace, UUID latestWorkflowId,
+                              OffsetDateTime createdAt, OffsetDateTime updatedAt) {
+    }
+
+    private final JdbcClient jdbc;
+    private final ProjectService projects;
+
+    public EnvironmentService(JdbcClient jdbc, ProjectService projects) {
+        this.jdbc = jdbc;
+        this.projects = projects;
+    }
+
+    public Environment get(CurrentUser user, UUID id) {
+        UUID projectId = jdbc.sql("SELECT project_id FROM environments WHERE id = :id").param("id", id)
+                .query(UUID.class).optional().orElseThrow(() -> ApiException.notFound("Environment"));
+        try {
+            projects.requireAccess(user, projectId, TeamRole.VIEWER);
+        } catch (ApiException e) {
+            throw e.status().value() == 404 ? ApiException.notFound("Environment") : e;
+        }
+        return jdbc.sql("""
+                        SELECT e.*, ws.name AS ws_name, ws.state_backend, ws.state_key, ws.lock_owner IS NOT NULL AS ws_locked,
+                               (SELECT w.id FROM workflows w WHERE w.environment_id = e.id ORDER BY w.created_at DESC LIMIT 1) AS latest_workflow
+                        FROM environments e JOIN terraform_workspaces ws ON ws.environment_id = e.id
+                        WHERE e.id = :id
+                        """)
+                .param("id", id)
+                .query((rs, n) -> new Environment(rs.getObject("id", UUID.class), rs.getObject("project_id", UUID.class),
+                        rs.getString("name"), rs.getString("status"), rs.getString("cloud"), rs.getString("region"),
+                        rs.getInt("cpu_millicores"), rs.getInt("memory_mib"),
+                        new Workspace(rs.getString("ws_name"), rs.getString("state_backend"), rs.getString("state_key"), rs.getBoolean("ws_locked")),
+                        rs.getObject("latest_workflow", UUID.class),
+                        rs.getObject("created_at", OffsetDateTime.class), rs.getObject("updated_at", OffsetDateTime.class)))
+                .single();
+    }
+}

@@ -1,0 +1,51 @@
+# Local DevFlow stack: PostgreSQL, Keycloak (OIDC) and the control plane; all passwords here are local-only
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: devflow
+      POSTGRES_USER: devflow
+      POSTGRES_PASSWORD: local-dev-only
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U devflow -d devflow"]
+      interval: 2s
+      retries: 30
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.6
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: kc-admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: local-dev-only
+      KC_HOSTNAME: http://localhost:8180
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+    volumes:
+      - ./docker/keycloak/devflow-realm.json:/opt/keycloak/data/import/devflow-realm.json:ro
+    ports:
+      - "127.0.0.1:8180:8080"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/9000 && printf 'GET /health/ready HTTP/1.1\\r\\nHost: localhost\\r\\nConnection: close\\r\\n\\r\\n' >&3 && grep -q UP <&3"]
+      interval: 3s
+      retries: 60
+
+  backend:
+    build: ./backend
+    depends_on:
+      db:
+        condition: service_healthy
+      keycloak:
+        condition: service_healthy
+    environment:
+      DEVFLOW_DB_URL: jdbc:postgresql://db:5432/devflow
+      DEVFLOW_DB_USER: devflow
+      DEVFLOW_DB_PASSWORD: local-dev-only
+      # Tokens carry the public issuer; keys are fetched over the internal network
+      DEVFLOW_OIDC_ISSUER: http://localhost:8180/realms/devflow
+      DEVFLOW_OIDC_JWKS: http://keycloak:8080/realms/devflow/protocol/openid-connect/certs
+    ports:
+      - "127.0.0.1:8090:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health/readiness | grep -q UP"]
+      interval: 3s
+      retries: 40

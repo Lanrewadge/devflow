@@ -1,0 +1,48 @@
+spring:
+  application:
+    name: devflow-backend
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${DEVFLOW_DB_URL:jdbc:postgresql://localhost:5432/devflow}
+    username: ${DEVFLOW_DB_USER:devflow}
+    password: ${DEVFLOW_DB_PASSWORD:local-dev-only}
+    hikari:
+      maximum-pool-size: 10
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${DEVFLOW_OIDC_ISSUER:http://localhost:8180/realms/devflow}
+          jwk-set-uri: ${DEVFLOW_OIDC_JWKS:http://localhost:8180/realms/devflow/protocol/openid-connect/certs}
+          audiences: ${DEVFLOW_OIDC_AUDIENCE:devflow-api}
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  mvc:
+    problemdetails:
+      enabled: true
+
+server:
+  port: ${PORT:8080}
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+
+devflow:
+  security:
+    admin-role: devflow-admin
+  teams:
+    default-project-quota: 10

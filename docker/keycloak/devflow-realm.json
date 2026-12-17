@@ -1,0 +1,72 @@
+{
+  "realm": "devflow",
+  "enabled": true,
+  "displayName": "DevFlow (local development only)",
+  "accessTokenLifespan": 900,
+  "sslRequired": "none",
+  "roles": {
+    "realm": [
+      { "name": "devflow-admin", "description": "DevFlow platform administrator" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "devflow-cli",
+      "name": "DevFlow CLI and smoke tests",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "devflow-api-audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "devflow-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "email": "alice@devflow.local",
+      "firstName": "Alice",
+      "lastName": "Owner",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "alice-local-only", "temporary": false }]
+    },
+    {
+      "username": "dave",
+      "email": "dave@devflow.local",
+      "firstName": "Dave",
+      "lastName": "Developer",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "dave-local-only", "temporary": false }]
+    },
+    {
+      "username": "mallory",
+      "email": "mallory@devflow.local",
+      "firstName": "Mallory",
+      "lastName": "Outsider",
+      "enabled": true,
+      "emailVerified": true,
+      "credentials": [{ "type": "password", "value": "mallory-local-only", "temporary": false }]
+    },
+    {
+      "username": "admin",
+      "email": "admin@devflow.local",
+      "firstName": "Platform",
+      "lastName": "Admin",
+      "enabled": true,
+      "emailVerified": true,
+      "realmRoles": ["devflow-admin", "default-roles-devflow"],
+      "credentials": [{ "type": "password", "value": "admin-local-only", "temporary": false }]
+    }
+  ]
+}
