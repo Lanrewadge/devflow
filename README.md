@@ -13,30 +13,73 @@ The control plane is a **modular monolith** written in **Java 25 and Spring Boot
 
 ## Architecture
 
-Solid boxes are built and tested. Dashed boxes are planned for later phases.
+DevFlow follows the five-plane layout of an Internal Developer Platform on AWS. DevFlow itself is the **platform orchestrator** in the middle, and it's built here from scratch rather than bought. Solid boxes are built and tested. Dashed boxes are planned for later phases.
 
 ```mermaid
-flowchart LR
-  Dev[Developer / CLI] -- OIDC token --> API
-  Dev -- sign in --> KC[Keycloak OIDC]
-  subgraph CP[DevFlow control plane: modular monolith]
-    API[REST API] --> ID[Identity + RBAC]
-    API --> TM[Teams]
-    API --> PR[Projects + Catalog]
-    API --> PV[Provisioning requests]
-    API --> WF[Workflows + SSE]
-    API --> AU[Audit trail]
+flowchart TB
+  subgraph DCP[Developer control plane]
+    direction LR
+    DEV[Developer / CLI]
+    UI[DevFlow dashboard: Next.js]
+    subgraph GIT[GitHub]
+      direction LR
+      APP[App source + score.yaml]
+      PLAT[Platform source: Terraform modules]
+    end
   end
-  CP --> DB[(PostgreSQL 17)]
-  API -. validates JWT .-> KC
-  PV -. queued jobs .-> TW[Terraform worker]
-  WF -. events .-> KF[Kafka]
-  WF -. durable workflows .-> TP[Temporal]
-  TW -. terraform apply .-> AWS[AWS: VPC, RDS, EKS]
-  TW -. remote state .-> S3[(S3 state + DynamoDB lock)]
-  DW[Deployment worker] -. Helm + Argo CD .-> K8S[Kubernetes]
-  CP -. secret references .-> SM[AWS Secrets Manager]
-  K8S -. metrics + traces .-> OBS[Prometheus, Grafana, OpenTelemetry]
+
+  subgraph IDP[Integration and delivery plane]
+    direction LR
+    CI[GitHub Actions]
+    ECR[Amazon ECR]
+    ORC{"DevFlow orchestrator<br/>API, RBAC, workflows, audit"}
+    PG[(PostgreSQL 17)]
+    Q[Amazon SQS job queue + DLQ]
+    TW[Terraform worker]
+    DW[Deployment worker]
+    TP[Temporal]
+    ARGO[Argo CD]
+  end
+
+  subgraph RP[Resource plane]
+    direction LR
+    EKS[Amazon EKS]
+    RDS[(Amazon RDS PostgreSQL)]
+    R53[Route 53]
+    S3[(S3 Terraform state)]
+  end
+
+  subgraph MON[Monitoring and logging plane]
+    direction LR
+    OBS[Prometheus, Grafana, OpenTelemetry, Loki]
+  end
+
+  subgraph SEC[Security plane]
+    direction LR
+    KC[Keycloak OIDC]
+    VAULT[HCP Vault]
+  end
+
+  DEV -- OIDC token --> ORC
+  UI -.-> ORC
+  APP -.-> CI
+  CI -. push image .-> ECR
+  ECR -.-> ORC
+  ORC --- PG
+  ORC -- validates JWT --> KC
+  ORC -. jobs .-> Q
+  Q -.-> TW
+  Q -.-> DW
+  ORC -.-> TP
+  PLAT -.-> TW
+  TW -. terraform apply .-> EKS
+  TW -.-> RDS
+  TW -.-> R53
+  TW -. state + lock .-> S3
+  DW -. Score to Helm .-> ARGO
+  ARGO -.-> EKS
+  ORC -. dynamic credentials .-> VAULT
+  EKS -. metrics, traces, logs .-> OBS
 
   classDef user fill:#455A64,stroke:#263238,color:#fff
   classDef app fill:#00C853,stroke:#00843a,color:#fff
@@ -48,18 +91,38 @@ flowchart LR
   classDef secPlanned fill:#ffcdd2,stroke:#8e1c1a,stroke-dasharray:5 5,color:#4a0e0d
   classDef cloudPlanned fill:#fff59d,stroke:#a68b00,stroke-dasharray:5 5,color:#3d3300
   classDef ciPlanned fill:#cfe4ff,stroke:#0b4fa8,stroke-dasharray:5 5,color:#08306b
-  class Dev user
-  class API,ID,TM,PR,PV,WF,AU app
-  class DB data
+  class DEV user
+  class ORC app
+  class PG data
   class KC sec
-  class TW iacPlanned
-  class DW,K8S appPlanned
-  class KF,TP ciPlanned
-  class S3 dataPlanned
-  class SM secPlanned
-  class AWS cloudPlanned
-  class OBS appPlanned
+  class UI,DW,ARGO,OBS appPlanned
+  class APP,CI,ECR,Q,TP ciPlanned
+  class PLAT,TW iacPlanned
+  class EKS,R53 cloudPlanned
+  class RDS,S3 dataPlanned
+  class VAULT secPlanned
+  style DCP fill:#eceff1,stroke:#90a4ae
+  style IDP fill:#e3f2fd,stroke:#64b5f6
+  style RP fill:#fffde7,stroke:#fdd835
+  style MON fill:#e8f5e9,stroke:#81c784
+  style SEC fill:#ffebee,stroke:#e57373
+  style GIT fill:#ffffff,stroke:#90a4ae
 ```
+
+### Technology choices
+
+| Area | Choice | Why |
+|---|---|---|
+| Orchestrator | Built in-house (Java 25, Spring Boot 4) | This is the product. Bought tools sit around it, not in place of it |
+| Workload spec | **Score** (`score.yaml`) | An open CNCF standard, so developers describe workloads without learning Helm or Terraform |
+| Platform state | **PostgreSQL** | Advisory locks, partial unique indexes and JSONB keep provisioning safe under concurrency |
+| Job queue | **Amazon SQS** with a dead-letter queue | Managed, cheap, retries and DLQ built in. Kafka only if event streaming is needed later |
+| Long-running workflows | **Temporal** | Durable retries, timeouts, cancellation and crash recovery |
+| Registry and CD | **Amazon ECR**, **Argo CD** | GitOps deployments to EKS |
+| Resources | **EKS**, **RDS PostgreSQL**, **Route 53**, S3 state | Compute, data, DNS and Terraform remote state |
+| Identity | **Keycloak** (OIDC) | Standard tokens. Any OIDC provider works |
+| Secrets | **HCP Vault** | Short-lived dynamic database credentials, rotation and audited access, on any cloud |
+| Observability | **Prometheus, Grafana, OpenTelemetry, Loki** | Works the same on AWS and Azure, and is the standard for Kubernetes |
 
 ### Requesting an environment
 
@@ -71,6 +134,7 @@ sequenceDiagram
   participant D as Developer
   participant A as DevFlow API
   participant P as PostgreSQL
+  participant Q as SQS job queue (Phase 2)
   participant W as Terraform worker (Phase 2)
   D->>A: POST /projects/{id}/environments + Idempotency-Key
   A->>A: Validate against the catalog, check role (production needs MAINTAINER)
@@ -79,7 +143,9 @@ sequenceDiagram
   A-->>D: 202 Accepted, Location: /workflows/{id}
   D->>A: GET /workflows/{id}/events (Server-Sent Events)
   A-->>D: event: status PENDING
-  W->>P: Claim QUEUED job (Phase 2), plan, approve, apply
+  A-)Q: Publish job (Phase 2)
+  Q-)W: Deliver job, DLQ after repeated failures
+  W->>P: Lock workspace, plan, wait for approval, apply
   A-->>D: event: status SUCCEEDED
 ```
 
@@ -116,7 +182,7 @@ curl -X POST http://127.0.0.1:8090/api/v1/projects/$PROJECT/environments \
 - **Production guardrails:** only a `MAINTAINER` or `OWNER` can request production, and production jobs are marked `requiresApproval`.
 - **Last owner protection:** a team can never lose its last owner.
 - **Tamper-proof audit:** every change writes an audit row in the same transaction, and a database trigger blocks `UPDATE` and `DELETE` on `audit_logs`.
-- **Secrets:** the `secrets_metadata` table only holds references (ARNs / Key Vault IDs), never values.
+- **Secrets:** the `secrets_metadata` table only holds references, never values. Vault paths will be added with the Phase 4 migration.
 
 The full schema is in [docs/database.md](docs/database.md), with 13 tables.
 
@@ -125,10 +191,10 @@ The full schema is in [docs/database.md](docs/database.md), with 13 tables.
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | Spring Boot control plane, PostgreSQL schema, OIDC + RBAC, teams, projects, catalog, environment requests, workflows, audit, Docker Compose, CI | ✅ Built and tested |
-| 2 | Terraform worker, AWS provisioning (LocalStack first), S3 remote state with locking, plan → approve → apply | 🔜 Next |
-| 3 | Kubernetes + Helm deployments, image registry, rolling deploys, automatic rollback | Planned |
-| 4 | Temporal workflows, Kafka events, Secrets Manager, drift detection, failure recovery | Planned |
-| 5 | Grafana, OpenTelemetry, cost tracking, usage quotas, multi-tenancy, billing | Planned |
+| 2 | Terraform worker fed by SQS (with DLQ). AWS provisioning (LocalStack first) of VPC, EKS, RDS PostgreSQL and Route 53. S3 remote state with locking. Plan → approve → apply | 🔜 Next |
+| 3 | Score workloads (`score.yaml`) turned into Helm releases, images in ECR, Argo CD GitOps, rolling, blue-green and canary releases, automatic rollback | Planned |
+| 4 | Temporal workflows, HCP Vault dynamic credentials and rotation, drift detection, failure recovery | Planned |
+| 5 | Prometheus, Grafana, OpenTelemetry, Loki, cost tracking, usage quotas, multi-tenancy, billing, Next.js dashboard | Planned |
 
 ## Run locally
 
